@@ -22,8 +22,11 @@ const proc = spawn(chrome, [
   "--headless=new", "--no-sandbox", "--no-first-run", "--no-default-browser-check", "--disable-gpu",
   `--user-data-dir=${join(work, "profile")}`, "--remote-debugging-port=0", "--window-size=1280,800",
   `--disable-extensions-except=${extDir}`, `--load-extension=${extDir}`,
+  "--enable-unsafe-extension-debugging", // allows Extensions.triggerAction (a real icon click)
+  "--ignore-certificate-errors", // the Google Docs stand-in uses a throwaway certificate
   "--proxy-server=direct://", // ignore HTTPS_PROXY so the resolver rules below really cut the network
-  "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost",
+  // docs.google.com and other.test are served by the local test servers; every other host fails to resolve.
+  "--host-resolver-rules=MAP docs.google.com 127.0.0.1:18443, MAP other.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost",
   "about:blank",
 ], { stdio: ["ignore", "ignore", "pipe"] });
 
@@ -60,7 +63,7 @@ ws.addEventListener("message", ({ data }) => {
   }
   const { method, params, sessionId } = msg;
   if (method === "Target.attachedToTarget") {
-    sessions.set(params.sessionId, { type: params.targetInfo.type, url: params.targetInfo.url });
+    sessions.set(params.sessionId, { type: params.targetInfo.type, url: params.targetInfo.url, targetId: params.targetInfo.targetId });
     send("Network.enable", {}, params.sessionId).catch(() => {});
     send("Runtime.runIfWaitingForDebugger", {}, params.sessionId).catch(() => {});
   } else if (method === "Network.requestWillBeSent") {
@@ -177,8 +180,9 @@ try {
   await send("Target.createTarget", { url: selUrl });
   const selPage = await sessionFor((s) => s.type === "page" && s.url === selUrl);
   await sleep(500);
+  // The shortcut passes only the tab; the context menu also passes the selected text and its frame.
   const translateSel = (text) =>
-    evalIn(sw, `chrome.tabs.query({url: ${JSON.stringify(selUrl)}}).then(([tab]) => translateSelection(tab, ${JSON.stringify(text)}, 0)).then(() => true)`);
+    evalIn(sw, `chrome.tabs.query({url: ${JSON.stringify(selUrl)}}).then(([tab]) => translateSelection(tab${text ? `, ${JSON.stringify(text)}, 0` : ""})).then(() => true)`);
   const bubble = `(() => {
     const host = document.getElementById('mt-selection');
     if (!host) return null;
@@ -203,6 +207,83 @@ try {
   const menu = await evalIn(sw, "chrome.contextMenus.update('translate-selection', {}).then(() => 'registered', (e) => String(e))");
   check("context menu item is registered", menu === "registered", menu);
   check("Alt+S without a selection shows a hint", (await evalIn(selPage, bubble))?.text === "请先选中要翻译的文字");
+
+  // 1c. Real icon clicks: only activeTab grants access, because localhost, other.test and docs.google.com
+  // are not in the test copy's host permissions.
+  // triggerAction wants the "tab" target that holds the page target.
+  const clickIcon = async (url) => {
+    const { targetInfos } = await send("Target.getTargets", { filter: [{ type: "tab" }] });
+    const tab = targetInfos.find((t) => t.url === url);
+    if (!tab) throw new Error(`no tab target for ${url}`);
+    await send("Extensions.triggerAction", { id: extId, targetId: tab.targetId });
+  };
+  const openTab = async (url) => {
+    const { targetId } = await send("Target.createTarget", { url });
+    return { url, page: await sessionFor((s) => s.targetId === targetId) };
+  };
+  const tabFor = (url) => `chrome.tabs.query({}).then((tabs) => tabs.find((t) => t.url === ${JSON.stringify(url)}))`;
+  const framesUrl = "http://localhost:18081/frames.html";
+  const frames = await openTab(framesUrl);
+  await sleep(1500);
+  await clickIcon(frames.url);
+  await sleep(3000);
+  const frameState = (session) => evalIn(session, `(() => {
+    const toast = document.getElementById('mt-toast');
+    return { top: document.querySelector('#top .mt-tr')?.textContent ?? null, reports: frameReports, toast: toast?.textContent ?? null,
+      info: toast?.classList.contains('mt-info') ?? false, link: toast?.querySelector('a')?.href ?? null };
+  })()`);
+  const framesState = await frameState(frames.page);
+  check("icon click (activeTab only) translates the page", framesState.top?.startsWith("【译】This page embeds"), framesState.top);
+  check("same-origin iframe is translated", framesState.reports.same?.startsWith("【译】Text inside a frame"), framesState.reports);
+  check("cross-origin iframe is skipped and the user gets a link to open it",
+    !("cross" in framesState.reports) && framesState.info && framesState.toast?.includes("other.test") &&
+      framesState.link === "http://other.test:18081/frame.html", framesState);
+  // A sandboxed frame has an opaque origin, which activeTab does not cover even when its URL is same-origin.
+  const sandboxed = await openTab("http://localhost:18081/sandboxed.html");
+  await sleep(1500);
+  await clickIcon(sandboxed.url);
+  await sleep(3000);
+  const sandboxedState = await frameState(sandboxed.page);
+  check("sandboxed iframe is skipped and the user gets a link to open it",
+    sandboxedState.top && !("sandboxed" in sandboxedState.reports) && sandboxedState.link === "http://localhost:18081/frame.html", sandboxedState);
+  // Opened on its own, the frame's page is translated even if the server sandboxes it with a CSP header.
+  const alone = await openTab("http://localhost:18081/frame.html?csp=sandbox");
+  await sleep(1000);
+  await clickIcon(alone.url);
+  await sleep(2500);
+  const aloneState = await evalIn(alone.page, "({ origin: self.origin, fp: document.querySelector('#fp .mt-tr')?.textContent ?? null })");
+  check("a page served with a CSP sandbox header (opaque origin) is translated", aloneState.origin === "null" && aloneState.fp?.startsWith("【译】Text inside"), aloneState);
+  await evalIn(frames.page, `{ const f = document.getElementById('same'), d = f.contentDocument, r = d.createRange();
+    r.selectNodeContents(d.getElementById('fp').firstChild); d.getSelection().removeAllRanges(); d.getSelection().addRange(r); f.contentWindow.focus(); true }`);
+  await evalIn(sw, `${tabFor(framesUrl)}.then((tab) => translateSelection(tab)).then(() => true)`);
+  await sleep(1500);
+  const frameBubble = await evalIn(frames.page,
+    "document.getElementById('same').contentDocument.getElementById('mt-selection')?.shadowRoot.querySelector('.text').textContent ?? null");
+  check("Alt+S finds a selection inside an iframe", frameBubble === "【译】Text inside a frame should be translated", frameBubble);
+
+  // 1d. Google Docs: the editor is a canvas, so the click opens the /mobilebasic view and translates that.
+  const docId = "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd";
+  const docs = await openTab(`https://docs.google.com/document/d/${docId}/edit?tab=t.0`);
+  await sleep(1500);
+  await clickIcon(docs.url);
+  await sleep(4000);
+  const docsState = await evalIn(docs.page, "({ url: location.href, p1: document.querySelector('#p1 .mt-tr')?.textContent ?? null })");
+  check("Google Docs: icon click opens /mobilebasic in the same tab and translates it",
+    docsState.url === `https://docs.google.com/document/d/${docId}/mobilebasic?tab=t.0` && docsState.p1?.startsWith("【译】The museum will open"), docsState);
+  const rewritten = await evalIn(sw, `[
+    "https://docs.google.com/document/u/1/d/${docId}/edit#heading=h.1", "https://docs.google.com/document/d/${docId}/mobilebasic",
+    "https://docs.google.com/document/d/e/2PACX-1vQ/pub", "https://docs.google.com/spreadsheets/d/${docId}/edit",
+    "https://example.com/document/d/${docId}/edit"].map(googleDocsBasicUrl)`);
+  check("Docs URL rewrite keeps the account index and leaves other pages alone",
+    JSON.stringify(rewritten) === JSON.stringify([`https://docs.google.com/document/u/1/d/${docId}/mobilebasic`, null, null, null, null]), rewritten);
+
+  // 1e. A page whose text is only drawn on a canvas says so instead of doing nothing.
+  const canvas = await openTab("http://127.0.0.1:18081/canvas.html");
+  await sleep(1000);
+  await clickIcon(canvas.url);
+  await sleep(2500);
+  const canvasToast = await evalIn(canvas.page, "document.getElementById('mt-toast')?.textContent ?? null");
+  check("page without any text explains why nothing is translated", canvasToast?.startsWith("这个页面上没有找到可翻译的文字"), canvasToast);
 
   // 2. Model breaks the JSON-array contract: per-item fallback still fills every paragraph.
   await setConfig("http://127.0.0.1:18080/bad/v1");
@@ -244,8 +325,9 @@ try {
     .map((apiUrl) => buildRequest(["x"], {apiUrl, model: "m"}).body).filter((b) => "thinking" in b).length`);
   check("other providers' requests carry no thinking field", others === 0);
 
-  // 6. Network: the extension and test pages talked to nothing but the two local servers.
-  const external = requests.filter((r) => !/^(https?:\/\/(127\.0\.0\.1|localhost)[:/]|chrome-extension:|data:|about:)/.test(r.url));
+  // 6. Network: the extension and test pages talked to nothing but the local servers
+  // (docs.google.com and other.test resolve to 127.0.0.1 through --host-resolver-rules).
+  const external = requests.filter((r) => !/^(https?:\/\/(127\.0\.0\.1|localhost|other\.test|docs\.google\.com)[:/]|chrome-extension:|data:|about:)/.test(r.url));
   check("no request left the machine", external.length === 0, external.slice(0, 5));
 } catch (error) {
   check("test harness", false, String(error));

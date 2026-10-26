@@ -72,6 +72,9 @@ Provider notes:
 | Close the bubble | 关闭 button, **Esc**, or click outside it. 复制 copies the translation. |
 
 - Paragraphs are translated as they come near the viewport. Content the page adds later is also translated.
+- **Frames:** text in frames from the page's own origin is translated too. Chrome does not let the extension into frames from another origin or into sandboxed frames, which file viewers often use to show a document. When such a frame holds the page's main content, a message offers to open it in a new tab; click the icon there.
+- **Google Docs:** the editor draws its text on a canvas, so there is no text in the page to translate. Clicking the icon in a document switches the tab to the document's read-only `/mobilebasic` view and translates that; use the browser's Back button to return to the editor. Selection translation may not work in the editor; select the text in the `/mobilebasic` view instead. Sheets and Slides are not supported.
+- If a page has no text that can be translated (for example, everything is drawn on a canvas), a message says so.
 - Code blocks, form fields, editable areas, paragraphs that are already Chinese, and elements marked `translate="no"` or `.notranslate` are skipped.
 - If a request fails, a red message appears at the top right (for example, `HTTP 401` means the key was rejected). After fixing the settings, click the icon twice to retry.
 - **Shortcuts:** change them at `chrome://extensions/shortcuts`. If Alt+S does nothing after an upgrade, assign it there; Chrome does not always assign shortcuts that a new version adds. If another extension also uses Alt+A, give one of them a different key.
@@ -102,6 +105,7 @@ extension/
 └── icons/
 ```
 
+- `background.js` injects `content.js` into every frame of the tab that the extension may access. For a Google Docs editor URL it first loads the document's `/mobilebasic` view in the same tab; the access granted by the click survives this same-origin navigation.
 - `content.js` walks the page's text nodes, groups them by their nearest block element, and queues blocks as an `IntersectionObserver` sees them approach the viewport. Batches hold up to 16 blocks / 3000 characters. A `MutationObserver` picks up content added later. Translations are inserted with `textContent` (never parsed as HTML) into `<font class="mt-tr">` elements. Toggling adds or removes a class on `<html>`.
 - `background.js` sends each batch as a JSON array in the user message and asks the model for a JSON array of the same length. If the reply does not follow that format, each string is retried on its own. At most 4 requests run at a time, and up to 3000 translations are cached in memory, keyed by API URL, model, target language and text.
 - The service worker accepts translation requests only from the extension's own scripts. Only the settings page can test a configuration that has not been saved yet; scripts running in web pages always use the saved one.
@@ -112,16 +116,16 @@ There is no build step: edit the files under `extension/` and click **Reload** i
 
 ### Tests
 
-`test/run.sh` runs an offline end-to-end test (23 checks) in headless Chrome. It starts a mock OpenAI-compatible API (`test/mock_openai.py`) and a static test site (`test/site/`), then drives the browser through the Chrome DevTools Protocol. Its checks include page translation and toggling, lazy translation, selection translation, the fallback to per-string requests, error display, the settings page, provider-specific request fields, and that **no request leaves the machine**.
+`test/run.sh` runs an offline end-to-end test (32 checks) in headless Chrome. It starts a mock OpenAI-compatible API (`test/mock_openai.py`), a static test site (`test/serve_site.py` serving `test/site/`) and an HTTPS stand-in for Google Docs (`test/mock_docs.py`; the test maps `docs.google.com` to it), then drives the browser through the Chrome DevTools Protocol. Its checks include page translation and toggling, lazy translation, selection translation, frames (same-origin, cross-origin and sandboxed), the Google Docs redirect, the fallback to per-string requests, error display, the settings page, provider-specific request fields, and that **no request leaves the machine**. The frame, Google Docs and canvas checks click the extension icon for real (`Extensions.triggerAction`), so they rely on `activeTab` alone, as in normal use.
 
-Requirements: Python 3, Node.js 22 or later (for the built-in `WebSocket`), and **Chrome for Testing or Chromium**. Branded Google Chrome 137 and later ignores `--load-extension`, so it cannot be used here.
+Requirements: Python 3, Node.js 22 or later (for the built-in `WebSocket`), OpenSSL (for a throwaway certificate) and **Chrome for Testing or Chromium**. Branded Google Chrome 137 and later ignores `--load-extension`, so it cannot be used here.
 
 ```bash
 # for example, with Chrome for Testing installed by Playwright:
 test/run.sh ~/.cache/ms-playwright/chromium-*/chrome-linux64/chrome
 ```
 
-Results and screenshots are written to `test/out/`. The script exits with 0 when all checks pass. Ports 18080 and 18081 on 127.0.0.1 must be free. The test launches Chrome with `--no-sandbox` so that it also works in containers. The tests use a mock API only; they do not test any real provider.
+Results and screenshots are written to `test/out/`. The script exits with 0 when all checks pass. Ports 18080, 18081 and 18443 on 127.0.0.1 must be free. The test launches Chrome with `--no-sandbox` so that it also works in containers. The tests use a mock API only; they do not test any real provider.
 
 ### Packaging
 
@@ -136,7 +140,8 @@ scripts/package.sh   # -> dist/minimal-bilingual-translate-<version>.zip and .sh
 ## Limitations
 
 - The UI is Chinese only. Page translation always targets Simplified Chinese; selected Chinese text is always translated into English.
-- Page translation does not enter iframes or Shadow DOM.
+- Page translation does not reach frames from other origins or sandboxed frames (it offers to open them in a new tab), and does not enter Shadow DOM.
+- Google Docs is translated through its read-only `/mobilebasic` view; Google Sheets and Slides are not supported.
 - When an element has both its own text and child paragraphs, the element's own text is not translated.
 - Translation quality and speed depend on the model you choose.
 

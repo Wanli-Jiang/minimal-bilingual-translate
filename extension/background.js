@@ -11,6 +11,7 @@ const systemPrompt = (target) =>
   "If a string is already in the target language, return it unchanged.";
 const SELECTION_MENU_ID = "translate-selection";
 const REQUEST_TIMEOUT_MS = 90_000;
+const NAVIGATION_TIMEOUT_MS = 30_000;
 const MAX_CONCURRENT_REQUESTS = 4;
 const CACHE_LIMIT = 3000;
 // Provider-specific request fields, keyed by API hostname. DeepSeek V4 thinks by default,
@@ -128,14 +129,66 @@ async function configured() {
   return false;
 }
 
-async function translateTab(tab) {
-  if (!(await configured())) return;
-  await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] });
+// Google Docs draws the editor on a canvas, so the document text is not in the page. The
+// read-only /mobilebasic view of the same document is plain HTML.
+function googleDocsBasicUrl(pageUrl) {
+  let url;
+  try {
+    url = new URL(pageUrl);
+  } catch {
+    return null;
+  }
+  const match = url.origin === "https://docs.google.com" && url.pathname.match(/^\/document\/(u\/\d+\/)?d\/([\w-]{20,})(?:\/([^/]*))?/);
+  if (!match || match[3] === "mobilebasic") return null;
+  const basic = new URL(`/document/${match[1] ?? ""}d/${match[2]}/mobilebasic`, url.origin);
+  const docTab = url.searchParams.get("tab");
+  if (docTab) basic.searchParams.set("tab", docTab);
+  return basic.href;
 }
 
-// selectionText comes from the context menu; the shortcut lets the page read its own selection.
-async function translateSelection(tab, selectionText = "", frameId = 0) {
+// Resolves once the tab has started and finished loading url.
+function navigate(tabId, url) {
+  return new Promise((resolve, reject) => {
+    let started = false;
+    const listener = (id, change) => {
+      if (id !== tabId) return;
+      if (change.status === "loading") started = true;
+      else if (change.status === "complete" && started) done();
+    };
+    const timer = setTimeout(() => done(new Error("页面加载超时")), NAVIGATION_TIMEOUT_MS);
+    function done(error) {
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(listener);
+      error ? reject(error) : resolve();
+    }
+    chrome.tabs.onUpdated.addListener(listener);
+    chrome.tabs.update(tabId, { url }).catch(done);
+  });
+}
+
+async function translateTab(tab) {
   if (!(await configured())) return;
+  // The grant from activeTab survives this same-origin navigation.
+  const docsBasic = googleDocsBasicUrl(tab.url);
+  if (docsBasic) await navigate(tab.id, docsBasic);
+  // activeTab also covers frames from the page's own origin; Chrome skips the frames it does not.
+  await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ["content.js"] });
+}
+
+// The shortcut does not say where the selection is: ask every reachable frame, preferring the focused one.
+async function selectionFrameId(tabId) {
+  const results = await chrome.scripting.executeScript({
+    target: { tabId, allFrames: true },
+    func: () => ({ length: getSelection()?.toString().trim().length ?? 0, focused: document.hasFocus() }),
+  });
+  const withText = results.filter((r) => r.result?.length > 0);
+  return (withText.find((r) => r.result.focused) ?? withText[0])?.frameId ?? 0;
+}
+
+// selectionText and frameId come from the context menu; for the shortcut the page reads its own selection.
+async function translateSelection(tab, selectionText = "", frameId) {
+  if (!(await configured())) return;
+  frameId ??= await selectionFrameId(tab.id);
   const run = async (target) => {
     await chrome.scripting.executeScript({ target, files: ["selection.js"] });
     await chrome.scripting.executeScript({ target, func: (text) => window.__minimalSelection.show(text), args: [selectionText] });

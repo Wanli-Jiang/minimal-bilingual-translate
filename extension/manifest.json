@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "双语网页翻译（极简）",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "点击图标把网页翻译成中英对照；选中文字后右键或按 Alt+S 划词翻译。只连接你配置的 OpenAI 兼容接口，没有账号、统计或云同步。",
   "minimum_chrome_version": "116",
   "permissions": [

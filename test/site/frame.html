@@ -1,0 +1,11 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Frame</title></head>
+<body>
+<p id="fp">Text inside a frame should be translated as well.</p>
+<script>
+  // Report the translation to the parent page so the test can see into sandboxed and cross-origin frames.
+  new MutationObserver(() => {
+    const tr = document.querySelector("#fp .mt-tr");
+    if (tr) parent.postMessage({ frame: name, translation: tr.textContent }, "*");
+  }).observe(document.body, { childList: true, subtree: true });
+</script>
+</body></html>

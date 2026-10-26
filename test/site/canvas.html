@@ -1,0 +1,9 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Canvas test</title></head>
+<body>
+<canvas id="c" width="600" height="120"></canvas>
+<script>
+  const g = document.getElementById("c").getContext("2d");
+  g.font = "24px sans-serif";
+  g.fillText("Text drawn on a canvas is not in the DOM", 10, 60);
+</script>
+</body></html>

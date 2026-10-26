@@ -17,6 +17,7 @@
   const LETTER = /\p{L}/u;
 
   const tracked = new WeakSet(); // blocks already queued, translated or failed
+  let blockCount = 0;
   const failed = new Set();
   const queue = [];
   let enabled = true;
@@ -29,20 +30,32 @@
     .${MARK}.mt-inline{display:inline;margin:0 0 0 .5em}
     html.mt-off .${MARK}{display:none!important}
     #mt-toast{position:fixed;top:12px;right:12px;z-index:2147483647;max-width:360px;padding:10px 14px;
-      border-radius:8px;background:#b42318;color:#fff;font:13px/1.4 system-ui,sans-serif;box-shadow:0 4px 16px #0003}`;
+      border-radius:8px;background:#b42318;color:#fff;font:13px/1.4 system-ui,sans-serif;box-shadow:0 4px 16px #0003}
+    #mt-toast.mt-info{background:#1f2328}
+    #mt-toast a{color:inherit;text-decoration:underline}`;
   document.documentElement.append(style);
 
-  function toast(text) {
+  // Errors are red; an info message may carry a link to open in a new tab.
+  function toast(text, { info = false, link = "" } = {}) {
     let node = document.getElementById("mt-toast");
     if (!node) {
       node = document.createElement("div");
       node.id = "mt-toast";
-      node.addEventListener("click", () => node.remove());
+      node.addEventListener("click", () => setTimeout(() => node.remove()));
       document.documentElement.append(node);
     }
+    node.className = info ? "mt-info" : "";
     node.textContent = text;
+    if (link) {
+      const a = document.createElement("a");
+      a.href = link;
+      a.target = "_blank";
+      a.rel = "noopener";
+      a.textContent = "在新标签页打开";
+      node.append(" ", a);
+    }
     clearTimeout(node.timer);
-    node.timer = setTimeout(() => node.remove(), 8000);
+    node.timer = setTimeout(() => node.remove(), info ? 15000 : 8000);
   }
 
   const blockCache = new WeakMap();
@@ -78,6 +91,7 @@
       // Prefer the innermost blocks so text is not translated twice.
       if ([...candidates].some((other) => other !== block && block.contains(other))) continue;
       tracked.add(block);
+      blockCount++;
       visibility.observe(block);
     }
   }
@@ -156,7 +170,30 @@
     scan(document.body);
   }
 
+  // Say why nothing is translated instead of failing silently (top frame only). activeTab reaches
+  // frames that share the page's origin; a viewer may embed the content from another origin or in a
+  // sandboxed frame (opaque origin). Both are frames whose document this script cannot see.
+  function explainMissingText() {
+    const frames = [...document.querySelectorAll("iframe, frame")].filter((frame) => {
+      const { width, height } = frame.getBoundingClientRect();
+      return width * height >= (innerWidth * innerHeight) / 4;
+    });
+    for (const frame of frames) {
+      let url;
+      try {
+        url = new URL(frame.src);
+      } catch {
+        continue;
+      }
+      if (frame.contentDocument || !/^https?:$/.test(url.protocol)) continue;
+      toast(`页面的主要内容在一个嵌入框架里（${url.host}），扩展无法直接翻译它。`, { info: true, link: url.href });
+      return;
+    }
+    if (blockCount === 0 && frames.length === 0) toast("这个页面上没有找到可翻译的文字（可能是画在 canvas 上的）。", { info: true });
+  }
+
   window.__minimalTranslate = { toggle };
   scan(document.body);
   mutations.observe(document.body, { childList: true, subtree: true });
+  if (window === window.top) setTimeout(explainMissingText, 1500);
 })();

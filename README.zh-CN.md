@@ -70,6 +70,9 @@
 | 关闭划词小窗 | 点“关闭”、按 **Esc** 或点击小窗外面；点“复制”可复制译文 |
 
 - 只翻译屏幕附近的段落，向下滚动时继续翻译；页面后来加载的内容也会被翻译。
+- **嵌入框架（iframe）**：和页面同源的框架里的文字也会翻译。Chrome 不允许扩展进入其他来源的框架或 sandbox 框架，而文件查看器常用这类框架来显示文档。如果页面的主要内容在这样的框架里，会出现一条提示，点“在新标签页打开”，再在新标签页里点图标即可。
+- **Google Docs**：编辑器把文字画在 canvas 上，页面里没有可翻译的文字。在文档里点图标时，扩展会把当前标签页切换到该文档的只读 `/mobilebasic` 视图并翻译；按浏览器的“后退”回到编辑器。在编辑器里划词翻译可能无效，请在 `/mobilebasic` 视图里选中文字。不支持 Google 表格和幻灯片。
+- 如果页面上没有可翻译的文字（例如全部画在 canvas 上），会出现提示。
 - 不翻译代码块、表单输入框、可编辑区域、已经是中文的段落，以及标了 `translate="no"` 或 `.notranslate` 的内容。
 - 请求失败时右上角会出现红色提示，例如 `HTTP 401` 表示 key 被拒绝。改好设置后，在页面上按两次图标重试。
 - **快捷键**：可在 `chrome://extensions/shortcuts` 修改。升级后如果 Alt+S 没反应，请在那里手动设置一下，因为 Chrome 不一定会自动分配新版本新增的快捷键。如果其他扩展也占用了 Alt+A，给其中一个换个键。
@@ -100,6 +103,7 @@ extension/
 └── icons/
 ```
 
+- `background.js` 把 `content.js` 注入标签页中扩展有权访问的所有框架。遇到 Google Docs 编辑器的地址时，先在同一个标签页里打开该文档的 `/mobilebasic` 视图；这是同源跳转，点击图标得到的授权不会失效。
 - `content.js` 遍历页面上的文本节点，按最近的块级元素分组；块接近视口时（`IntersectionObserver`）才加入翻译队列。每批最多 16 段、3000 字符。`MutationObserver` 会发现页面后来加入的内容。译文用 `textContent` 写入 `<font class="mt-tr">` 元素，不会被当作 HTML 解析。切换原文就是在 `<html>` 上加或去掉一个 class。
 - `background.js` 把每批文字作为 JSON 数组放在 user 消息中，要求模型返回等长的 JSON 数组。如果回复不符合这个格式，就逐条重新翻译。同时最多发 4 个请求；内存中最多缓存 3000 条译文，缓存键包括 API 地址、模型、目标语言和原文。
 - Service Worker 只接受扩展自身脚本发来的翻译请求。只有设置页可以测试尚未保存的配置；网页里运行的脚本始终使用已保存的配置。
@@ -110,16 +114,16 @@ extension/
 
 ### 测试
 
-`test/run.sh` 会在无界面 Chrome 中运行离线端到端测试，共 23 项检查。脚本先启动一个模拟的 OpenAI 兼容接口（`test/mock_openai.py`）和一个静态测试网站（`test/site/`），再通过 Chrome DevTools Protocol 控制浏览器。检查内容包括：网页翻译与切换、按需翻译、划词翻译、格式不符时逐条重试、错误提示、设置页、各服务商的专属请求字段，以及**没有任何请求离开本机**。
+`test/run.sh` 会在无界面 Chrome 中运行离线端到端测试，共 32 项检查。脚本先启动一个模拟的 OpenAI 兼容接口（`test/mock_openai.py`）、一个静态测试网站（`test/serve_site.py` 提供 `test/site/` 下的页面）和一个模拟 Google Docs 的本机 HTTPS 服务（`test/mock_docs.py`，测试时把 `docs.google.com` 映射到它），再通过 Chrome DevTools Protocol 控制浏览器。检查内容包括：网页翻译与切换、按需翻译、划词翻译、各种框架（同源、跨域、sandbox）、Google Docs 跳转、格式不符时逐条重试、错误提示、设置页、各服务商的专属请求字段，以及**没有任何请求离开本机**。框架、Google Docs 和 canvas 这几项检查会真实地点击扩展图标（`Extensions.triggerAction`），和正常使用一样只依赖 `activeTab` 授权。
 
-运行环境：Python 3、Node.js 22 或更高版本（需要内置的 `WebSocket`），以及 **Chrome for Testing 或 Chromium**。品牌版 Google Chrome 从 137 起忽略 `--load-extension`，不能用于测试。
+运行环境：Python 3、Node.js 22 或更高版本（需要内置的 `WebSocket`）、OpenSSL（生成临时证书），以及 **Chrome for Testing 或 Chromium**。品牌版 Google Chrome 从 137 起忽略 `--load-extension`，不能用于测试。
 
 ```bash
 # 例如使用 Playwright 安装的 Chrome for Testing：
 test/run.sh ~/.cache/ms-playwright/chromium-*/chrome-linux64/chrome
 ```
 
-结果和截图写入 `test/out/`，全部通过时退出码为 0。需要本机 127.0.0.1 的 18080 和 18081 端口空闲。为了在容器中也能运行，测试启动 Chrome 时加了 `--no-sandbox`。测试只用了模拟接口，不代表任何真实服务商的行为。
+结果和截图写入 `test/out/`，全部通过时退出码为 0。需要本机 127.0.0.1 的 18080、18081 和 18443 端口空闲。为了在容器中也能运行，测试启动 Chrome 时加了 `--no-sandbox`。测试只用了模拟接口，不代表任何真实服务商的行为。
 
 ### 打包
 
@@ -134,7 +138,8 @@ scripts/package.sh   # 生成 dist/minimal-bilingual-translate-<版本>.zip 和 
 ## 已知限制
 
 - 界面只有中文。网页翻译的目标语言固定为简体中文；选中的中文固定译成英文。
-- 网页翻译不会进入 iframe 和 Shadow DOM。
+- 网页翻译进不了其他来源的框架和 sandbox 框架（会提示在新标签页打开），也不会进入 Shadow DOM。
+- Google Docs 通过只读的 `/mobilebasic` 视图翻译；不支持 Google 表格和幻灯片。
 - 如果一个元素既有自己的文字又包含子段落，它自己的那部分文字不会被翻译。
 - 翻译质量和速度取决于你选用的模型。
 

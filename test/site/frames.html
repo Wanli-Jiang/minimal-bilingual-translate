@@ -1,0 +1,11 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Frames test</title>
+<style>iframe { display: block; width: 1200px; height: 300px; margin: 4px 0; border: 1px solid #ccc; }</style></head>
+<body>
+<p id="top">This page embeds two frames.</p>
+<iframe id="same" name="same" src="/frame.html"></iframe>
+<iframe id="cross" name="cross" src="http://other.test:18081/frame.html"></iframe>
+<script>
+  window.frameReports = {};
+  addEventListener("message", (event) => { if (event.data?.frame) frameReports[event.data.frame] = event.data.translation; });
+</script>
+</body></html>
