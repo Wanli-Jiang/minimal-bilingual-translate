@@ -147,4 +147,4 @@ scripts/package.sh   # 生成 dist/minimal-bilingual-translate-<版本>.zip 和 
 
 ## 许可证
 
-[MIT](LICENSE)
+[MIT + No Capture License (MITNC-1.1)](LICENSE)（SPDX: `LicenseRef-MITNC-1.1`）。这是一个带有排除条款的源码可用许可证，条款详见 [LICENSE](LICENSE) 与[上游协议文本](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)。

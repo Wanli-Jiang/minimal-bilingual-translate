@@ -149,4 +149,7 @@ scripts/package.sh   # -> dist/minimal-bilingual-translate-<version>.zip and .sh
 
 ## License
 
-[MIT](LICENSE)
+[MIT + No Capture License (MITNC-1.1)](LICENSE), SPDX identifier
+`LicenseRef-MITNC-1.1`. This is a source-available license with exclusions; see
+[the upstream license](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
+for its terms.
