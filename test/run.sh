@@ -13,13 +13,17 @@ out=test/out
 rm -rf "$out" && mkdir -p "$out"
 servers=()
 trap 'kill "${servers[@]}" 2>/dev/null || true' EXIT
-python3 -I test/mock_openai.py 18080 "$out/mock.log" &
+mock_port="${MOCK_PORT:-18080}"
+site_port="${SITE_PORT:-18081}"
+docs_port="${DOCS_PORT:-18443}"
+python3 -I test/mock_openai.py "$mock_port" "$out/mock.log" &
 servers+=($!)
-python3 -I test/serve_site.py 18081 test/site &
+python3 -I test/serve_site.py "$site_port" test/site &
 servers+=($!)
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=docs.google.com \
   -keyout "$out/key.pem" -out "$out/cert.pem" >/dev/null 2>&1
-python3 -I test/mock_docs.py 18443 "$out/cert.pem" "$out/key.pem" &
+python3 -I test/mock_docs.py "$docs_port" "$out/cert.pem" "$out/key.pem" &
 servers+=($!)
 sleep 1
-node test/cdp_test.mjs "$chrome" extension "$out/result.json"
+MOCK_PORT="$mock_port" SITE_PORT="$site_port" DOCS_PORT="$docs_port" \
+  node test/cdp_test.mjs "$chrome" extension "$out/result.json"

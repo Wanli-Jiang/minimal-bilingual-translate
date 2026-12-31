@@ -25,7 +25,7 @@ class H(BaseHTTPRequestHandler):
         with open(LOG, "a") as f:
             f.write(json.dumps({"path": self.path, "origin": self.headers.get("Origin"),
                                 "auth": self.headers.get("Authorization", "")[:13], "model": req.get("model"),
-                                "items": len(texts), "extra_keys": sorted(set(req) - {"model", "messages"})}, ensure_ascii=False) + "\n")
+                                "items": len(texts), "texts": texts, "extra_keys": sorted(set(req) - {"model", "messages"})}, ensure_ascii=False) + "\n")
         if self.path.startswith("/deny/"):
             return self.reply(401, {"error": {"message": "invalid api key"}})
         prefix = "[EN]" if "into English" in req["messages"][0]["content"] else "【译】"

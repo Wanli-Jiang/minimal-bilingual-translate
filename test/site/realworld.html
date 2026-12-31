@@ -1,0 +1,93 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Real-world web patterns &amp; code skipping</title>
+<style>
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); }
+  .drop { float: left; font-size: 28px; line-height: 1; margin-right: 4px; }
+  .mono-block { font-family: Consolas, Menlo, monospace; white-space: pre; background: #f6f8fa; padding: 8px; }
+  .mono-inline { font-family: Menlo, monospace; }
+  .flex-row { display: flex; gap: 16px; }
+  .contents-wrap { display: contents; }
+</style>
+</head>
+<body>
+<main>
+  <!-- Inline code & math inside prose -->
+  <p id="inline-code">Run <code>npm install</code> and press <kbd>Ctrl+C</kbd>.</p>
+  <p id="mono-inline-p">Set <span class="mono-inline">CUDA_VISIBLE_DEVICES=0</span> first.</p>
+  <p id="only-code"><code>const beam = rotate(lens, 360);</code></p>
+  <p id="inline-math">Where <span class="katex">E = mc^2</span> holds true.</p>
+  <div id="display-math" class="katex-display"><span>\sum_{i=1}^n x_i = 0</span></div>
+
+  <!-- Code blocks without <pre>/<code> -->
+  <div id="gh-code" class="react-code-lines"><div class="react-code-text">export async function loadConfig(path) { return path; }</div></div>
+  <div id="cm-code" class="cm-editor"><div class="cm-line">def train_step(batch, optimizer):</div></div>
+  <div id="hljs-code" class="hljs"><span>SELECT id, title FROM articles WHERE published = true;</span></div>
+  <div id="notion-code" class="notion-code-block"><div>docker compose up --build -d</div></div>
+  <div id="styled-pre-code" class="mono-block">for (let i = 0; i &lt; items.length; i++) {
+  console.log(items[i]);
+}</div>
+
+  <!-- Raw code / identifiers / URLs / JSON / CLI in plain <p> -->
+  <p id="raw-cli">$ pip install -U transformers accelerate</p>
+  <p id="raw-json">{"model": "deepseek-flash", "temperature": 0}</p>
+  <p id="raw-url">https://github.com/Wanli-Jiang/minimal-bilingual-translate</p>
+  <p id="raw-ident">torch.nn.functional.scaled_dot_product_attention</p>
+  <p id="raw-file">extension/content.js</p>
+  <p id="raw-py">import torch
+def forward(x):
+    return x * 2</p>
+
+  <!-- Code block header language label -->
+  <div class="code-card"><span id="lang-badge">python</span><pre><code>print("hello")</code></pre></div>
+
+  <!-- Technical prose that MUST still be translated -->
+  <p id="tech-prose">Python functions can accept default arguments and return multiple values cleanly.</p>
+  <p id="hash-prose">#1 reason teams adopt automated testing is faster release cycles.</p>
+  <p id="slash-prose">input/output</p>
+
+  <!-- Mixed-content parent + nested block -->
+  <ul>
+    <li id="mixed-li">Parent list item text before nested list
+      <ul><li id="nested-li">Nested child list item</li></ul>
+    </li>
+  </ul>
+
+  <!-- Double-BR separated paragraphs (forums, HN, emails) -->
+  <div id="br-paras">First paragraph on a forum thread.<br><br>Second paragraph separated by double breaks.</div>
+
+  <!-- Drop-cap paragraph -->
+  <p id="dropcap"><span class="drop">T</span>he quick fox crossed the river at dawn.</p>
+
+  <!-- Semantic structures: table, details/summary, blockquote, figcaption, dl, display:contents, flex -->
+  <table><tr><th id="th1">Metric name</th><td id="td1">Latency stays below twenty milliseconds.</td></tr></table>
+  <details open><summary id="sum1">Show advanced configuration</summary><p id="det-p">Details body text explains the option.</p></details>
+  <figure><figcaption id="figcap">Optical layout of a first-order lighthouse lens.</figcaption></figure>
+  <div class="contents-wrap"><p id="in-contents">Paragraph inside display contents wrapper.</p></div>
+  <div class="flex-row"><span id="flex-a">First card title</span><span id="flex-b">Second card description</span></div>
+
+  <!-- Icon font & sr-only & hidden -->
+  <p id="with-sr"><span class="sr-only">Screen reader hint</span><span class="material-icons">arrow_forward</span>Visible heading link text</p>
+  <p id="hidden-p" style="display:none">Hidden paragraph must stay untouched.</p>
+  <p id="aria-hidden-p" aria-hidden="true">Aria hidden text must stay untouched.</p>
+
+  <!-- Japanese (Kanji + Kana) must be translated into Chinese -->
+  <p id="ja">東京の天気は晴れです。</p>
+
+  <!-- SPA in-place text update target -->
+  <h2 id="spa-title">Initial dashboard heading</h2>
+
+  <!-- Open & Closed Shadow DOM (Reddit / YouTube / Web Components) -->
+  <div id="shadow-host"></div>
+  <div id="closed-shadow-host"></div>
+</main>
+<script>
+  const root = document.getElementById("shadow-host").attachShadow({ mode: "open" });
+  root.innerHTML = `
+    <article>
+      <p id="shadow-p">Text inside an open shadow root should translate.</p>
+      <pre id="shadow-pre"><code>const shadowSecret = 42;</code></pre>
+    </article>`;
+  const closed = document.getElementById("closed-shadow-host").attachShadow({ mode: "closed" });
+  closed.innerHTML = `<p id="closed-p">Text inside a closed shadow root should translate too.</p>`;
+  window.__closedShadow = closed;
+</script>
+</body></html>

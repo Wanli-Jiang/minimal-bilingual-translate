@@ -5,6 +5,7 @@
 
   const MAX_CHARS = 5000;
   const HAN = /\p{Script=Han}/gu;
+  const KANA = /[\p{Script=Hiragana}\p{Script=Katakana}]/u;
   let host = null;
 
   function close() {
@@ -16,8 +17,14 @@
   const onKey = (event) => event.key === "Escape" && close();
   const onOutside = (event) => host && !event.composedPath().includes(host) && close();
 
+  function activeSelection() {
+    const drawerSel = document.getElementById("mt-gdocs-drawer")?.shadowRoot?.getSelection?.();
+    if (drawerSel && drawerSel.toString().trim()) return drawerSel;
+    return window.getSelection();
+  }
+
   function anchorRect() {
-    const selection = window.getSelection();
+    const selection = activeSelection();
     if (selection?.rangeCount) {
       const rect = selection.getRangeAt(0).getBoundingClientRect();
       if (rect.width || rect.height) return rect;
@@ -80,11 +87,11 @@
   async function show(givenText) {
     const rect = anchorRect();
     const root = open(rect);
-    let text = (givenText || window.getSelection()?.toString() || "").trim();
+    let text = (givenText || activeSelection()?.toString() || "").trim();
     if (!text) return render(root, rect, "请先选中要翻译的文字", "muted");
     if (text.length > MAX_CHARS) text = text.slice(0, MAX_CHARS);
     const han = text.match(HAN)?.length ?? 0;
-    const target = han / text.replace(/\s/g, "").length >= 0.3 ? "en" : "zh";
+    const target = !KANA.test(text) && han / text.replace(/\s/g, "").length >= 0.3 ? "en" : "zh";
     let response;
     try {
       response = await chrome.runtime.sendMessage({ type: "translate", texts: [text], target });

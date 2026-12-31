@@ -4,7 +4,7 @@
 
 一个很小的 Chrome 扩展（约 40 KB，无需构建，没有依赖），用**你自己的 OpenAI 兼容大模型接口**来：
 
-- **双语翻译网页**：每段原文下面显示简体中文译文，再点一次切回原文。
+- **双语翻译网页**：每段原文下面显示译文（外文网页自动译成简体中文，中文网页自动译成英文），再点一次切回原文。
 - **划词翻译**：选中文字后，右键“翻译选中文字”或按 **Alt+S**，译文显示在选区旁的小窗里。外文译成简体中文，中文译成英文。
 
 设置只有两项：**LLM Provider**（API 地址 + 模型）和 **API Key**。没有账号、统计、远程配置或云同步，扩展只会向你填写的 API 地址发请求。
@@ -70,10 +70,12 @@
 | 关闭划词小窗 | 点“关闭”、按 **Esc** 或点击小窗外面；点“复制”可复制译文 |
 
 - 只翻译屏幕附近的段落，向下滚动时继续翻译；页面后来加载的内容也会被翻译。
+- **状态显示**：工具栏图标角标会实时显示当前标签页的状态（`…` 翻译中、`译` 双语译为中文、`EN` 双语译为英文、`!` 翻译失败、无角标为原文）并同步更新悬停提示；页面右下角也会显示一枚可点击切换的轻量状态胶囊（切回原文后自动隐藏）。
 - **嵌入框架（iframe）**：和页面同源的框架里的文字也会翻译。Chrome 不允许扩展进入其他来源的框架或 sandbox 框架，而文件查看器常用这类框架来显示文档。如果页面的主要内容在这样的框架里，会出现一条提示，点“在新标签页打开”，再在新标签页里点图标即可。
-- **Google Docs**：编辑器把文字画在 canvas 上，页面里没有可翻译的文字。在文档里点图标时，扩展会把当前标签页切换到该文档的只读 `/mobilebasic` 视图并翻译；按浏览器的“后退”回到编辑器。在编辑器里划词翻译可能无效，请在 `/mobilebasic` 视图里选中文字。不支持 Google 表格和幻灯片。
+- **Google Docs**：编辑器把文字画在 canvas 上，点击图标时会在编辑页右侧打开可拖宽的双语阅读侧栏（不离开编辑页）。侧栏优先同源拉取文档的 HTML 导出（`/export?format=html`，保留标题、表格、列表与等宽代码样式），若组织策略禁用导出则自动降级到 `/mobilebasic`。侧栏内置章节目录跳转、双语/原文切换、刷新同步最新编辑、宽屏切换、新标签页打开只读视图以及完整的 `Alt+S` 划词翻译；再次点图标或按 `Alt+A` 可收起/展开侧栏。不支持 Google 表格和幻灯片。
 - 如果页面上没有可翻译的文字（例如全部画在 canvas 上），会出现提示。
-- 不翻译代码块、表单输入框、可编辑区域、已经是中文的段落，以及标了 `translate="no"` 或 `.notranslate` 的内容。
+- 不会翻译代码：包括 `<pre>`/`<code>`、常见语法高亮器与编辑器（Highlight.js / Prism / Shiki / CodeMirror / Monaco / Ace）、GitHub/Notion/Slack 代码块、等宽预格式化块，以及纯文本命令行/JSON/URL/标识符/代码片段；同样跳过独立公式、图标字体、隐藏/仅供读屏的文字、表单输入框、可编辑区域、已经是中文的段落，以及标了 `translate="no"` 或 `.notranslate` 的内容。正文中夹杂的行内 `<code>`、`<kbd>`、等宽代码片段与行内公式会通过占位符原样保留，不交给模型翻译。
+- 支持绝大多数常见网页结构：Shadow DOM（开放与封闭，如 Web Components / Reddit / YouTube）、混合容器（如带嵌套列表的列表项）、`<br><br>` 分段、首字下沉、表格、`<details>/<summary>`、`display: contents`、flex/grid 布局、日文（汉字 + 假名）以及 SPA 原地更新文本。
 - 请求失败时右上角会出现红色提示，例如 `HTTP 401` 表示 key 被拒绝。改好设置后，在页面上按两次图标重试。
 - **快捷键**：可在 `chrome://extensions/shortcuts` 修改。升级后如果 Alt+S 没反应，请在那里手动设置一下，因为 Chrome 不一定会自动分配新版本新增的快捷键。如果其他扩展也占用了 Alt+A，给其中一个换个键。
 - Chrome 不允许扩展在 `chrome://` 页面和 Chrome 网上应用店页面上运行。
@@ -96,15 +98,16 @@
 ```
 extension/
 ├── manifest.json   MV3 清单
-├── background.js   Service Worker：按需注入脚本；唯一的 fetch()（发往你的 API）；缓存和并发限制
-├── content.js      网页翻译：找出文本块，按需分批翻译，插入译文
+├── background.js   Service Worker：按需注入脚本；唯一的模型 API fetch()；缓存、并发控制与标签页状态角标
+├── content.js      网页翻译引擎：切分普通与 Shadow DOM，跳过/保护代码，按需分批双语翻译
+├── gdocs.js        Google Docs 同页双语阅读侧栏（优先同源 HTML 导出，自动降级 /mobilebasic，带 HTML 清洗）
 ├── selection.js    划词小窗（Shadow DOM）
 ├── options.html/js 设置页
 └── icons/
 ```
 
-- `background.js` 把 `content.js` 注入标签页中扩展有权访问的所有框架。遇到 Google Docs 编辑器的地址时，先在同一个标签页里打开该文档的 `/mobilebasic` 视图；这是同源跳转，点击图标得到的授权不会失效。
-- `content.js` 遍历页面上的文本节点，按最近的块级元素分组；块接近视口时（`IntersectionObserver`）才加入翻译队列。每批最多 16 段、3000 字符。`MutationObserver` 会发现页面后来加入的内容。译文用 `textContent` 写入 `<font class="mt-tr">` 元素，不会被当作 HTML 解析。切换原文就是在 `<html>` 上加或去掉一个 class。
+- `background.js` 把 `content.js` 注入标签页中扩展有权访问的所有框架。遇到 Google Docs 编辑器的地址时，在顶层框架注入 `content.js` 与 `gdocs.js`，在不离开编辑页的情况下打开右侧双语阅读侧栏。
+- `content.js` 递归切分普通 DOM 和 Shadow DOM 中的叶子块与混合内容 / `<br><br>` 行内片段，用占位符保护行内代码与公式，跳过代码块与纯代码文本，在接近视口时（`IntersectionObserver`）加入翻译队列。每批最多 16 段、3000 字符。`MutationObserver` 会监听新增节点与 SPA 原地文本变更。译文用 `textContent` 写入 `<font class="mt-tr">` 元素，不会被当作 HTML 解析。切换原文通过 `<html>` 上的 class 与 CSS 自定义属性同步控制普通 DOM 与 Shadow DOM。
 - `background.js` 把每批文字作为 JSON 数组放在 user 消息中，要求模型返回等长的 JSON 数组。如果回复不符合这个格式，就逐条重新翻译。同时最多发 4 个请求；内存中最多缓存 3000 条译文，缓存键包括 API 地址、模型、目标语言和原文。
 - Service Worker 只接受扩展自身脚本发来的翻译请求。只有设置页可以测试尚未保存的配置；网页里运行的脚本始终使用已保存的配置。
 
@@ -114,7 +117,7 @@ extension/
 
 ### 测试
 
-`test/run.sh` 会在无界面 Chrome 中运行离线端到端测试，共 32 项检查。脚本先启动一个模拟的 OpenAI 兼容接口（`test/mock_openai.py`）、一个静态测试网站（`test/serve_site.py` 提供 `test/site/` 下的页面）和一个模拟 Google Docs 的本机 HTTPS 服务（`test/mock_docs.py`，测试时把 `docs.google.com` 映射到它），再通过 Chrome DevTools Protocol 控制浏览器。检查内容包括：网页翻译与切换、按需翻译、划词翻译、各种框架（同源、跨域、sandbox）、Google Docs 跳转、格式不符时逐条重试、错误提示、设置页、各服务商的专属请求字段，以及**没有任何请求离开本机**。框架、Google Docs 和 canvas 这几项检查会真实地点击扩展图标（`Extensions.triggerAction`），和正常使用一样只依赖 `activeTab` 授权。
+`test/run.sh` 会在无界面 Chrome 中运行离线端到端测试。脚本先启动一个模拟的 OpenAI 兼容接口（`test/mock_openai.py`）、一个静态测试网站（`test/serve_site.py` 提供 `test/site/` 下的页面）和一个模拟 Google Docs 的本机 HTTPS 服务（`test/mock_docs.py`，测试时把 `docs.google.com` 映射到它），再通过 Chrome DevTools Protocol 控制浏览器。检查内容包括：网页翻译与切换、按需翻译、划词翻译、各种框架（同源、跨域、sandbox）、Google Docs 跳转、格式不符时逐条重试、错误提示、设置页、各服务商的专属请求字段，以及**没有任何请求离开本机**。框架、Google Docs 和 canvas 这几项检查会真实地点击扩展图标（`Extensions.triggerAction`），和正常使用一样只依赖 `activeTab` 授权。
 
 运行环境：Python 3、Node.js 22 或更高版本（需要内置的 `WebSocket`）、OpenSSL（生成临时证书），以及 **Chrome for Testing 或 Chromium**。品牌版 Google Chrome 从 137 起忽略 `--load-extension`，不能用于测试。
 
@@ -137,10 +140,9 @@ scripts/package.sh   # 生成 dist/minimal-bilingual-translate-<版本>.zip 和 
 
 ## 已知限制
 
-- 界面只有中文。网页翻译的目标语言固定为简体中文；选中的中文固定译成英文。
-- 网页翻译进不了其他来源的框架和 sandbox 框架（会提示在新标签页打开），也不会进入 Shadow DOM。
-- Google Docs 通过只读的 `/mobilebasic` 视图翻译；不支持 Google 表格和幻灯片。
-- 如果一个元素既有自己的文字又包含子段落，它自己的那部分文字不会被翻译。
+- 界面只有中文。外文内容默认译成简体中文，中文内容自动译成英文。
+- 网页翻译进不了其他来源的框架和 sandbox 框架（会提示在新标签页打开）。
+- Google Docs 通过同页双语侧栏（`/export?format=html` 优先、自动降级 `/mobilebasic`）翻译；不支持 Google 表格和幻灯片。
 - 翻译质量和速度取决于你选用的模型。
 
 ## 许可证

@@ -4,12 +4,12 @@
 
 A small Chrome extension (about 40 KB, no build step, no dependencies) that uses **your own OpenAI-compatible LLM API** to:
 
-- **Translate a web page bilingually**: each paragraph keeps its original text, with the Simplified Chinese translation shown under it. Click again to switch back to the original.
+- **Translate a web page bilingually**: each paragraph keeps its original text, with the translation shown under it (foreign pages → Simplified Chinese; predominantly Chinese pages → English). Click again to switch back to the original.
 - **Translate a selection**: select text, then right-click → "翻译选中文字" or press **Alt+S**. The translation is shown in a small bubble next to the selection. Foreign text is translated into Simplified Chinese; Chinese text is translated into English.
 
 It has only two settings: **LLM provider** (API URL + model) and **API key**. There are no accounts, analytics, remote configuration or cloud sync. The only network requests it makes go to the API URL you configure.
 
-> The user interface is in Chinese. Page translation always targets Simplified Chinese.
+> The user interface is in Chinese. Both page and selection translation automatically detect direction (foreign → Simplified Chinese, Chinese → English).
 
 | Page translation | Selection translation |
 |---|---|
@@ -72,10 +72,12 @@ Provider notes:
 | Close the bubble | 关闭 button, **Esc**, or click outside it. 复制 copies the translation. |
 
 - Paragraphs are translated as they come near the viewport. Content the page adds later is also translated.
+- **Status indicator:** the toolbar icon badge shows the current tab's state (`…` translating, `译` active bilingual → Chinese, `EN` active bilingual → English, `!` error, empty for original) with a matching hover tooltip. A subtle bottom-right status pill on the page mirrors the active state and can be clicked to toggle between bilingual and original views (auto-hiding after switching back to original).
 - **Frames:** text in frames from the page's own origin is translated too. Chrome does not let the extension into frames from another origin or into sandboxed frames, which file viewers often use to show a document. When such a frame holds the page's main content, a message offers to open it in a new tab; click the icon there.
-- **Google Docs:** the editor draws its text on a canvas, so there is no text in the page to translate. Clicking the icon in a document switches the tab to the document's read-only `/mobilebasic` view and translates that; use the browser's Back button to return to the editor. Selection translation may not work in the editor; select the text in the `/mobilebasic` view instead. Sheets and Slides are not supported.
+- **Google Docs:** the editor draws its text on a canvas, so clicking the icon opens a resizable bilingual sidebar right beside the editor (without leaving the page). It fetches the document's same-origin HTML export (`/export?format=html`, preserving headings, tables, lists, and monospace code styles) and automatically falls back to `/mobilebasic` if export is disabled by organization policy. The sidebar includes an outline jump menu, original/bilingual toggle, refresh button to pull latest edits, width toggle, a new-tab `/mobilebasic` link, and full `Alt+S` selection translation. Click the toolbar icon (or `Alt+A`) again to collapse/reopen the sidebar. Sheets and Slides are not supported.
 - If a page has no text that can be translated (for example, everything is drawn on a canvas), a message says so.
-- Code blocks, form fields, editable areas, paragraphs that are already Chinese, and elements marked `translate="no"` or `.notranslate` are skipped.
+- Code blocks (semantic `<pre>`/`<code>`, syntax highlighters like Highlight.js/Prism/Shiki, editors like CodeMirror/Monaco/Ace, GitHub/Notion/Slack code blocks, monospace preformatted blocks, and plain-text CLI/JSON/URL/identifier/code snippets), display math, icon fonts, hidden/screen-reader-only text, form fields, editable areas, paragraphs that are already Chinese, and elements marked `translate="no"` or `.notranslate` are skipped. Inline `<code>`, `<kbd>`, `<samp>`, `<var>`, monospace code spans, and inline math inside prose are kept verbatim via placeholders rather than translated.
+- Common page structures are handled out of the box: Shadow DOM (open and closed, such as Web Components / Reddit / YouTube), mixed-content containers (such as list items with nested lists), `<br><br>`-separated paragraphs, drop-cap paragraphs, tables, `<details>/<summary>`, `display: contents`, flex/grid layouts, Japanese text (Kanji + Kana), and SPA in-place text updates.
 - If a request fails, a red message appears at the top right (for example, `HTTP 401` means the key was rejected). After fixing the settings, click the icon twice to retry.
 - **Shortcuts:** change them at `chrome://extensions/shortcuts`. If Alt+S does nothing after an upgrade, assign it there; Chrome does not always assign shortcuts that a new version adds. If another extension also uses Alt+A, give one of them a different key.
 - Chrome does not allow extensions to run on `chrome://` pages or the Chrome Web Store.
@@ -98,15 +100,16 @@ Provider notes:
 ```
 extension/
 ├── manifest.json   MV3 manifest
-├── background.js   service worker: injects scripts on demand; the only fetch() call (to your API); cache and concurrency limit
-├── content.js      page translation: finds text blocks, translates them lazily in batches, inserts translations
+├── background.js   service worker: injects scripts on demand; the only API fetch(); cache, concurrency limit, and per-tab badge state
+├── content.js      page translation engine: segments light & Shadow DOM, skips/protects code, translates lazily in batches
+├── gdocs.js        Google Docs in-page bilingual sidebar (same-origin HTML export with /mobilebasic fallback & HTML sanitizer)
 ├── selection.js    selection bubble (Shadow DOM)
 ├── options.html/js settings page
 └── icons/
 ```
 
-- `background.js` injects `content.js` into every frame of the tab that the extension may access. For a Google Docs editor URL it first loads the document's `/mobilebasic` view in the same tab; the access granted by the click survives this same-origin navigation.
-- `content.js` walks the page's text nodes, groups them by their nearest block element, and queues blocks as an `IntersectionObserver` sees them approach the viewport. Batches hold up to 16 blocks / 3000 characters. A `MutationObserver` picks up content added later. Translations are inserted with `textContent` (never parsed as HTML) into `<font class="mt-tr">` elements. Toggling adds or removes a class on `<html>`.
+- `background.js` injects `content.js` into every frame of the tab that the extension may access. For a Google Docs editor URL it injects `content.js` and `gdocs.js` into the top frame to open the in-page bilingual sidebar without leaving the editor.
+- `content.js` recursively segments light DOM and Shadow DOM into leaf blocks and mixed-content / `<br><br>` inline runs, protects inline code and math with placeholders, skips code blocks and non-prose code snippets, and queues units as an `IntersectionObserver` sees them approach the viewport. Batches hold up to 16 units / 3000 characters. A `MutationObserver` picks up added nodes and in-place SPA text updates. Translations are inserted with `textContent` (never parsed as HTML) into `<font class="mt-tr">` elements. Toggling switches a class/CSS custom property on `<html>` (which propagates through Shadow DOM).
 - `background.js` sends each batch as a JSON array in the user message and asks the model for a JSON array of the same length. If the reply does not follow that format, each string is retried on its own. At most 4 requests run at a time, and up to 3000 translations are cached in memory, keyed by API URL, model, target language and text.
 - The service worker accepts translation requests only from the extension's own scripts. Only the settings page can test a configuration that has not been saved yet; scripts running in web pages always use the saved one.
 
@@ -116,7 +119,7 @@ There is no build step: edit the files under `extension/` and click **Reload** i
 
 ### Tests
 
-`test/run.sh` runs an offline end-to-end test (32 checks) in headless Chrome. It starts a mock OpenAI-compatible API (`test/mock_openai.py`), a static test site (`test/serve_site.py` serving `test/site/`) and an HTTPS stand-in for Google Docs (`test/mock_docs.py`; the test maps `docs.google.com` to it), then drives the browser through the Chrome DevTools Protocol. Its checks include page translation and toggling, lazy translation, selection translation, frames (same-origin, cross-origin and sandboxed), the Google Docs redirect, the fallback to per-string requests, error display, the settings page, provider-specific request fields, and that **no request leaves the machine**. The frame, Google Docs and canvas checks click the extension icon for real (`Extensions.triggerAction`), so they rely on `activeTab` alone, as in normal use.
+`test/run.sh` runs an offline end-to-end test in headless Chrome. It starts a mock OpenAI-compatible API (`test/mock_openai.py`), a static test site (`test/serve_site.py` serving `test/site/`) and an HTTPS stand-in for Google Docs (`test/mock_docs.py`; the test maps `docs.google.com` to it), then drives the browser through the Chrome DevTools Protocol. Its checks include page translation and toggling, lazy translation, selection translation, frames (same-origin, cross-origin and sandboxed), the Google Docs redirect, the fallback to per-string requests, error display, the settings page, provider-specific request fields, and that **no request leaves the machine**. The frame, Google Docs and canvas checks click the extension icon for real (`Extensions.triggerAction`), so they rely on `activeTab` alone, as in normal use.
 
 Requirements: Python 3, Node.js 22 or later (for the built-in `WebSocket`), OpenSSL (for a throwaway certificate) and **Chrome for Testing or Chromium**. Branded Google Chrome 137 and later ignores `--load-extension`, so it cannot be used here.
 
@@ -139,10 +142,9 @@ scripts/package.sh   # -> dist/minimal-bilingual-translate-<version>.zip and .sh
 
 ## Limitations
 
-- The UI is Chinese only. Page translation always targets Simplified Chinese; selected Chinese text is always translated into English.
-- Page translation does not reach frames from other origins or sandboxed frames (it offers to open them in a new tab), and does not enter Shadow DOM.
-- Google Docs is translated through its read-only `/mobilebasic` view; Google Sheets and Slides are not supported.
-- When an element has both its own text and child paragraphs, the element's own text is not translated.
+- The UI is Chinese only. Translation targets Simplified Chinese for foreign text and English for Chinese text.
+- Page translation does not reach frames from other origins or sandboxed frames (it offers to open them in a new tab).
+- Google Docs is translated in an in-page bilingual sidebar fed by `/export?format=html` (with `/mobilebasic` fallback); Google Sheets and Slides are not supported.
 - Translation quality and speed depend on the model you choose.
 
 ## License
