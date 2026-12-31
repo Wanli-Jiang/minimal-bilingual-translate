@@ -1,8 +1,8 @@
-// Service worker: injects the page or selection translator when the user asks (icon, context
-// menu, shortcuts) and calls the configured OpenAI-compatible chat completions endpoint.
+// Service worker: injects page, Google Docs sidebar, or selection scripts on demand
+// and calls the user-configured OpenAI-compatible chat completions endpoint.
 // Nothing else leaves the browser.
 
-// Pages are translated into Chinese; selected Chinese text is translated into English.
+// Foreign text is translated into Simplified Chinese; Chinese text into English.
 const TARGET_LANGUAGES = { zh: "Simplified Chinese (zh-CN)", en: "English" };
 const systemPrompt = (target) =>
   `You are a translation engine. Translate every string in the user's JSON array into ${TARGET_LANGUAGES[target]}. ` +
@@ -10,17 +10,21 @@ const systemPrompt = (target) =>
   "Preserve placeholders such as {{0}}, {{1}} verbatim in the natural position of the translation—never translate, alter, renumber, or drop them. " +
   "Keep code, identifiers, CLI commands/flags, file paths, URLs, numbers, and proper names that are normally left untranslated as they are. " +
   "If a string is already in the target language, return it unchanged.";
+
 const SELECTION_MENU_ID = "translate-selection";
 const REQUEST_TIMEOUT_MS = 90_000;
 const MAX_CONCURRENT_REQUESTS = 4;
 const CACHE_LIMIT = 3000;
-// Provider-specific request fields, keyed by API hostname. DeepSeek V4 thinks by default,
-// which only adds latency and output tokens to translation.
+const THINK_BLOCK_RE = /<think>[\s\S]*?<\/think>/g;
+
+// Provider-specific request fields keyed by API hostname.
+// DeepSeek V4 enables thinking by default, adding latency and output tokens without helping translation.
 const PROVIDER_EXTRAS = {
   "api.deepseek.com": { thinking: { type: "disabled" } },
 };
 
-const cache = new Map(); // `${apiUrl}\n${model}\n${target}\n${text}` -> translation (insertion-ordered for eviction)
+const cache = new Map(); // `${apiUrl}\n${model}\n${target}\n${text}` -> translation (LRU order)
+const inFlight = new Map(); // cache key -> Promise<string> (single-flight deduplication)
 const tabFrames = new Map(); // tabId -> Map<frameId, { status, target }>
 let active = 0;
 const waiting = [];
@@ -56,6 +60,20 @@ function refreshTabBadge(tabId) {
   return applyBadge(tabId, "off");
 }
 
+function cacheGet(key) {
+  if (!cache.has(key)) return undefined;
+  const val = cache.get(key);
+  cache.delete(key);
+  cache.set(key, val);
+  return val;
+}
+
+function cacheSet(key, val) {
+  cache.delete(key);
+  cache.set(key, val);
+  while (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
+}
+
 async function getConfig() {
   const { apiUrl = "", model = "", apiKey = "" } = await chrome.storage.local.get(["apiUrl", "model", "apiKey"]);
   return { apiUrl: apiUrl.trim(), model: model.trim(), apiKey: apiKey.trim() };
@@ -77,10 +95,19 @@ async function withSlot(task) {
   }
 }
 
+function stripModelWrappers(content) {
+  if (typeof content !== "string") return "";
+  return content
+    .replace(THINK_BLOCK_RE, "")
+    .replace(/^```(?:json|text)?\s*\n?/i, "")
+    .replace(/\n?```\s*$/i, "")
+    .trim();
+}
+
 // Model replies may carry reasoning blocks or Markdown fences around the JSON array.
 function parseArray(content, length) {
-  if (typeof content !== "string") return null;
-  const text = content.replace(/<think>[\s\S]*?<\/think>/g, "");
+  const text = stripModelWrappers(content);
+  if (!text) return null;
   const start = text.indexOf("[");
   const end = text.lastIndexOf("]");
   if (start < 0 || end <= start) return null;
@@ -110,17 +137,25 @@ globalThis.buildRequest = buildRequest; // inspected by the automated test
 
 async function complete(texts, cfg, target) {
   const { endpoint, body } = buildRequest(texts, cfg, target);
-  const response = await withSlot(() =>
-    fetch(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}),
-      },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    }),
-  );
+  let response;
+  try {
+    response = await withSlot(() =>
+      fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}),
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      }),
+    );
+  } catch (error) {
+    if (error?.name === "TimeoutError" || error?.name === "AbortError") {
+      throw new Error("请求超时，请检查网络或模型响应速度");
+    }
+    throw new Error(`无法连接 API：${error?.message ?? error}`);
+  }
   if (!response.ok) {
     const detail = (await response.text().catch(() => "")).slice(0, 200);
     throw new Error(`HTTP ${response.status} ${detail}`.trim());
@@ -134,24 +169,54 @@ async function translateUncached(texts, cfg, target) {
   const parsed = parseArray(content, texts.length);
   if (parsed) return parsed;
   if (texts.length === 1) {
-    const plain = String(content ?? "").replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+    const plain = stripModelWrappers(String(content ?? ""));
     if (!plain) throw new Error("接口返回了空内容");
     return [plain];
   }
-  // The model broke the array contract: retry each string on its own.
+  // Model broke the batch JSON contract: fall back to per-item requests.
   return Promise.all(texts.map((text) => translateUncached([text], cfg, target).then(([t]) => t)));
 }
 
 async function translate(texts, cfg, target) {
-  if (!cfg.apiUrl || !cfg.model) throw new Error("还没有配置 API 地址和模型");
-  const keyOf = (text) => `${cfg.apiUrl}\n${cfg.model}\n${target}\n${text}`;
-  const missing = [...new Set(texts.filter((text) => !cache.has(keyOf(text))))];
-  if (missing.length > 0) {
-    const results = await translateUncached(missing, cfg, target);
-    missing.forEach((text, i) => cache.set(keyOf(text), results[i]));
-    while (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
+  if (!Array.isArray(texts) || texts.length === 0 || !texts.every((t) => typeof t === "string")) {
+    throw new Error("无效的翻译输入");
   }
-  return texts.map((text) => cache.get(keyOf(text)));
+  if (!cfg.apiUrl || !cfg.model) throw new Error("还没有配置 API 地址和模型");
+
+  const keyOf = (text) => `${cfg.apiUrl}\n${cfg.model}\n${target}\n${text}`;
+  const toFetch = [];
+  const toFetchKeys = [];
+  const pending = new Map();
+
+  for (const text of new Set(texts)) {
+    const key = keyOf(text);
+    if (cacheGet(key) !== undefined) continue;
+    if (inFlight.has(key)) {
+      pending.set(key, inFlight.get(key));
+      continue;
+    }
+    toFetch.push(text);
+    toFetchKeys.push(key);
+  }
+
+  if (toFetch.length > 0) {
+    const batchPromise = translateUncached(toFetch, cfg, target);
+    toFetchKeys.forEach((key, idx) => {
+      const itemPromise = batchPromise
+        .then((results) => {
+          cacheSet(key, results[idx]);
+          return results[idx];
+        })
+        .finally(() => {
+          if (inFlight.get(key) === itemPromise) inFlight.delete(key);
+        });
+      inFlight.set(key, itemPromise);
+      pending.set(key, itemPromise);
+    });
+  }
+
+  if (pending.size > 0) await Promise.all(pending.values());
+  return texts.map((text) => cacheGet(keyOf(text)));
 }
 
 async function configured() {
@@ -170,7 +235,9 @@ function googleDocsUrls(pageUrl) {
   } catch {
     return null;
   }
-  const match = url.origin === "https://docs.google.com" && url.pathname.match(/^\/document\/(u\/\d+\/)?d\/([\w-]{20,})(?:\/([^/]*))?/);
+  const match =
+    url.origin === "https://docs.google.com" &&
+    url.pathname.match(/^\/document\/(u\/\d+\/)?d\/([\w-]{20,})(?:\/([^/]*))?/);
   if (!match || match[3] === "mobilebasic") return null;
   const prefix = `/document/${match[1] ?? ""}d/${match[2]}`;
   const docTab = url.searchParams.get("tab");
@@ -190,11 +257,11 @@ async function translateTab(tab) {
     await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: ["content.js", "gdocs.js"] });
     return;
   }
-  // activeTab also covers frames from the page's own origin; Chrome skips the frames it does not.
+  // activeTab also covers frames from the page's own origin; Chrome skips unreachable frames.
   await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ["content.js"] });
 }
 
-// The shortcut does not say where the selection is: ask every reachable frame, preferring the focused one.
+// The shortcut does not specify which frame holds the selection: ask every reachable frame, preferring the focused one.
 async function selectionFrameId(tabId) {
   const results = await chrome.scripting.executeScript({
     target: { tabId, allFrames: true },
@@ -208,7 +275,7 @@ async function selectionFrameId(tabId) {
   return (withText.find((r) => r.result.focused) ?? withText[0])?.frameId ?? 0;
 }
 
-// selectionText and frameId come from the context menu; for the shortcut the page reads its own selection.
+// selectionText and frameId come from the context menu; for Alt+S the page reads its own selection.
 async function translateSelection(tab, selectionText = "", frameId) {
   if (!(await configured())) return;
   frameId ??= await selectionFrameId(tab.id);
@@ -224,7 +291,7 @@ async function translateSelection(tab, selectionText = "", frameId) {
     await run({ tabId: tab.id, frameIds: [0] });
   }
 }
-globalThis.translateTab = translateTab; // both are also used by the automated test
+globalThis.translateTab = translateTab;
 globalThis.translateSelection = translateSelection;
 
 const report = (what) => (error) => console.warn(`${what} failed:`, error);
@@ -273,7 +340,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   }
   if (message?.type !== "translate") return false;
-  // Only the options page may test an unsaved configuration; pages always use the saved one.
+  // Only the options page may test an unsaved configuration; page scripts always use the saved one.
   const fromOptions = sender.url === chrome.runtime.getURL("options.html");
   const cfgPromise = fromOptions && message.config ? Promise.resolve(message.config) : getConfig();
   const target = message.target === "en" ? "en" : "zh";

@@ -2,154 +2,162 @@
 
 [简体中文](README.zh-CN.md)
 
-A small Chrome extension (about 40 KB, no build step, no dependencies) that uses **your own OpenAI-compatible LLM API** to:
+A minimal, zero-dependency, no-build Chrome MV3 extension (~45 KB zipped) that translates web pages and selections bilingually using **your own OpenAI-compatible LLM API**.
 
-- **Translate a web page bilingually**: each paragraph keeps its original text, with the translation shown under it (foreign pages → Simplified Chinese; predominantly Chinese pages → English). Click again to switch back to the original.
-- **Translate a selection**: select text, then right-click → "翻译选中文字" or press **Alt+S**. The translation is shown in a small bubble next to the selection. Foreign text is translated into Simplified Chinese; Chinese text is translated into English.
-
-It has only two settings: **LLM provider** (API URL + model) and **API key**. There are no accounts, analytics, remote configuration or cloud sync. The only network requests it makes go to the API URL you configure.
-
-> The user interface is in Chinese. Both page and selection translation automatically detect direction (foreign → Simplified Chinese, Chinese → English).
+No accounts, no analytics, no remote config, no cloud sync, and no background content scripts. Network traffic goes strictly to the API endpoint you configure.
 
 | Page translation | Selection translation |
 |---|---|
 | ![Page translation](docs/screenshot-page.png) | ![Selection translation](docs/screenshot-selection.png) |
 
-<sub>These screenshots come from the offline test suite. The "translations" are placeholders returned by the mock API.</sub>
+<sub>Captured from the offline end-to-end test suite using placeholder output from the local mock API.</sub>
 
-## Install
+## Features
 
-The extension is not published in the Chrome Web Store. Load it as an unpacked extension (Chrome or another Chromium-based browser, version 116 or later):
+- **Automatic bidirectional inline translation (`zh ↔ en`)**: keeps original text intact and inserts the translation right below (or inline for short headings/items). Foreign pages (English, Japanese, etc.) translate into Simplified Chinese; predominantly Chinese pages automatically translate into English.
+- **Strict code & math protection**: skips code blocks, editors, syntax highlighters, monospace code divs, display equations, and plain-text code/CLI/JSON/URLs/paths, while preserving inline `<code>`, `<kbd>`, monospace spans, and inline math verbatim inside translated prose via placeholders.
+- **Broad modern web compatibility**: recursively handles light DOM, **open & closed Shadow DOM** (Web Components, Reddit, YouTube, GitHub), mixed-content containers (e.g. list items with nested lists, forum comments), `<br><br>` paragraphs, drop caps, tables, `<details>/<summary>`, `display: contents`, flex/grid cards, same-origin iframes, Japanese (Kanji + Kana), and in-place SPA updates.
+- **Google Docs in-page bilingual sidebar**: opens a resizable Shadow DOM reader beside the Docs canvas editor without leaving the document—fetches same-origin `/export?format=html` (with automatic fallback to `/mobilebasic`), sanitizes HTML/CSS, provides an `h1–h4` outline jump menu, refresh for latest edits, original/bilingual toggle, and `Alt+S` selection translation.
+- **Clear per-tab status indicators**: toolbar badge + hover tooltip (`…` translating, `译` → Chinese, `EN` → English, `!` error, empty = original) plus a compact clickable bottom-right pill on the page (auto-hides when switched back to original).
+- **Selection translation (`Alt+S` / right-click)**: renders an isolated Shadow DOM bubble next to the selection (including inside same-origin iframes and the Google Docs sidebar) with direction indicator and one-click copy.
 
-1. Get the code. Either:
-   - clone this repository, or
-   - download `minimal-bilingual-translate-<version>.zip` from Releases and unzip it.
+## Install & Upgrade
 
-   Keep the folder in a **permanent location**. Chrome loads the extension from that folder every time it starts.
-2. Open `chrome://extensions` and turn on **Developer mode** (top right).
-3. Click **Load unpacked** and select the **`extension`** folder (the one that contains `manifest.json`).
-4. Optional: pin the icon to the toolbar (puzzle icon → pin).
+Not published on the Chrome Web Store; load as an unpacked extension in Chrome or any Chromium browser (version 116+):
 
-**Upgrading:** replace the files in the same `extension` folder, then click **Reload** on the extension's card in `chrome://extensions`. Your settings and key are kept, because an unpacked extension's ID is derived from its folder path.
+1. Obtain the code:
+   - Clone this repository, or
+   - Download `minimal-bilingual-translate-<version>.zip` from [Releases](../../releases) and unzip it into a **permanent folder** (Chrome loads the extension from this folder on every startup).
+2. Open `chrome://extensions` and enable **Developer mode** (top right).
+3. Click **Load unpacked** and select the **`extension`** directory (the folder containing `manifest.json`).
+4. Optional: pin the extension icon to the toolbar.
+
+**Upgrading:** overwrite the files in the same `extension` folder and click **Reload** in `chrome://extensions`. Settings and API key are preserved because Chrome derives the unpacked extension ID from its folder path.
 
 ## Configure
 
-The first time you click the icon, the settings page opens. You can also open it later: right-click the icon → **Options**.
+Clicking the icon for the first time opens the settings page (also reachable via right-click → **Options**). Only two sections exist: **LLM Provider** and **API Key**.
 
-| Field | What to enter |
+| Field | Description |
 |---|---|
-| 服务商 (Provider) | A preset, or 自定义 (Custom) |
-| API 地址 (API URL) | An OpenAI-compatible base URL, up to `/v1` or the provider's root URL. `/chat/completions` is appended automatically. A full URL ending in `/chat/completions` also works. |
-| 模型 (Model) | The model name, as given by your provider |
-| API Key | Your key. It can be left empty for local servers that need no key. |
+| 服务商 (Provider) | Choose a preset or `自定义` (Custom) |
+| API 地址 (API URL) | OpenAI-compatible base URL (up to `/v1` or provider root; `/chat/completions` is appended automatically, or paste the full `/chat/completions` URL) |
+| 模型 (Model) | Model identifier provided by your API |
+| API Key | Stored locally in `chrome.storage.local` only; leave empty for keyless local servers |
 
-Presets:
+### Presets
 
 | Preset | API URL | Default model |
 |---|---|---|
 | DeepSeek | `https://api.deepseek.com` | `deepseek-flash` |
 | OpenAI | `https://api.openai.com/v1` | `gpt-4o-mini` |
-| OpenRouter | `https://openrouter.ai/api/v1` | (fill in) |
-| Ollama (local) | `http://localhost:11434/v1` | (fill in) |
+| OpenRouter | `https://openrouter.ai/api/v1` | *(enter model)* |
+| Ollama (local) | `http://localhost:11434/v1` | *(enter model)* |
 
-Any other endpoint that implements `POST /chat/completions` (vLLM, llama.cpp server, LM Studio, other providers) works through **Custom**.
+Any endpoint implementing `POST /chat/completions` (vLLM, llama.cpp server, LM Studio, SGLang, OpenAI-compatible gateways) works via **Custom**.
 
-Click **保存 (Save)**. Chrome then asks for permission to access **the host of your API URL only**; choose **Allow**. Click **测试连接 (Test connection)**: a success message and a Chinese sentence mean everything works.
+Click **保存 (Save)** (or press `Ctrl/Cmd+Enter`). Chrome requests host permission for **your API's origin only**—choose **Allow**, then click **测试连接 (Test connection)** to verify.
 
-Provider notes:
+### Provider Notes
 
-- **DeepSeek:** thinking mode is on by default for DeepSeek's V4 models. The extension turns it off for `api.deepseek.com` (`"thinking": {"type": "disabled"}`), because translation does not need it and it adds latency and output tokens. Other providers do not get this field.
-- **Ollama:** Ollama rejects requests from extension origins unless it is started with `OLLAMA_ORIGINS=chrome-extension://*`.
-- **Reasoning models:** `<think>…</think>` blocks and Markdown code fences in the reply are stripped before parsing.
+- **DeepSeek**: V4 models enable thinking by default; requests to `api.deepseek.com` include `"thinking": {"type": "disabled"}` to avoid unnecessary latency and output tokens. Other hosts never receive this field.
+- **Ollama**: start Ollama with `OLLAMA_ORIGINS=chrome-extension://*` so Chrome extension requests are allowed.
+- **Reasoning models**: `<think>…</think>` blocks and Markdown code fences are stripped before parsing.
 
-## Use
+## Usage
 
-| Action | How |
+| Action | Shortcut / Trigger |
 |---|---|
-| Translate the page | Click the toolbar icon, or press **Alt+A** |
-| Hide / show the translations | Click the icon again (or Alt+A) |
-| Translate selected text | Right-click → 翻译选中文字, or press **Alt+S** |
-| Close the bubble | 关闭 button, **Esc**, or click outside it. 复制 copies the translation. |
+| Translate current page / toggle Google Docs sidebar | Click toolbar icon or press **Alt+A** |
+| Switch between bilingual and original | Click icon / **Alt+A** again, or click the bottom-right status pill |
+| Translate selected text | Right-click → **翻译选中文字**, or press **Alt+S** |
+| Dismiss selection bubble | **Esc**, click outside, or click **关闭** |
 
-- Paragraphs are translated as they come near the viewport. Content the page adds later is also translated.
-- **Status indicator:** the toolbar icon badge shows the current tab's state (`…` translating, `译` active bilingual → Chinese, `EN` active bilingual → English, `!` error, empty for original) with a matching hover tooltip. A subtle bottom-right status pill on the page mirrors the active state and can be clicked to toggle between bilingual and original views (auto-hiding after switching back to original).
-- **Frames:** text in frames from the page's own origin is translated too. Chrome does not let the extension into frames from another origin or into sandboxed frames, which file viewers often use to show a document. When such a frame holds the page's main content, a message offers to open it in a new tab; click the icon there.
-- **Google Docs:** the editor draws its text on a canvas, so clicking the icon opens a resizable bilingual sidebar right beside the editor (without leaving the page). It fetches the document's same-origin HTML export (`/export?format=html`, preserving headings, tables, lists, and monospace code styles) and automatically falls back to `/mobilebasic` if export is disabled by organization policy. The sidebar includes an outline jump menu, original/bilingual toggle, refresh button to pull latest edits, width toggle, a new-tab `/mobilebasic` link, and full `Alt+S` selection translation. Click the toolbar icon (or `Alt+A`) again to collapse/reopen the sidebar. Sheets and Slides are not supported.
-- If a page has no text that can be translated (for example, everything is drawn on a canvas), a message says so.
-- Code blocks (semantic `<pre>`/`<code>`, syntax highlighters like Highlight.js/Prism/Shiki, editors like CodeMirror/Monaco/Ace, GitHub/Notion/Slack code blocks, monospace preformatted blocks, and plain-text CLI/JSON/URL/identifier/code snippets), display math, icon fonts, hidden/screen-reader-only text, form fields, editable areas, paragraphs that are already Chinese, and elements marked `translate="no"` or `.notranslate` are skipped. Inline `<code>`, `<kbd>`, `<samp>`, `<var>`, monospace code spans, and inline math inside prose are kept verbatim via placeholders rather than translated.
-- Common page structures are handled out of the box: Shadow DOM (open and closed, such as Web Components / Reddit / YouTube), mixed-content containers (such as list items with nested lists), `<br><br>`-separated paragraphs, drop-cap paragraphs, tables, `<details>/<summary>`, `display: contents`, flex/grid layouts, Japanese text (Kanji + Kana), and SPA in-place text updates.
-- If a request fails, a red message appears at the top right (for example, `HTTP 401` means the key was rejected). After fixing the settings, click the icon twice to retry.
-- **Shortcuts:** change them at `chrome://extensions/shortcuts`. If Alt+S does nothing after an upgrade, assign it there; Chrome does not always assign shortcuts that a new version adds. If another extension also uses Alt+A, give one of them a different key.
-- Chrome does not allow extensions to run on `chrome://` pages or the Chrome Web Store.
+> Customize shortcuts at `chrome://extensions/shortcuts`. Chrome does not allow extensions on `chrome://` pages or the Chrome Web Store.
 
-## Privacy and permissions
+### Status Indicators
 
-| Permission | Why |
+| State | Toolbar badge | On-page pill | Meaning |
+|---|---|---|---|
+| Translating | `…` (blue) | `翻译中…` | Requests in flight |
+| Bilingual → Chinese | `译` (green) | `双语 · 译为中文` | Active on foreign pages |
+| Bilingual → English | `EN` (green) | `双语 · 译为英文` | Active on Chinese pages |
+| Error | `!` (red) | `翻译失败` | API/network failure; fix settings and click icon twice to retry |
+| Original | *(empty)* | `已切回原文` *(auto-hides)* | Translations hidden; original page clean |
+
+### Code & Math Protection
+
+| Handled as | Targets |
 |---|---|
-| `activeTab` + `scripting` | Inject the translator only into the tab where you click the icon, use the context menu or press a shortcut. Nothing runs on other pages. |
-| `storage` | Store the settings and key in `chrome.storage.local` (not synced to your Google account) |
-| `contextMenus` | The "翻译选中文字" menu item |
-| Optional host permission | Requested for your API's host only, when you save or test the settings |
+| **Skipped completely** | `<pre>`, block `<code>`, syntax highlighters (`.hljs`, `.prism-code`, `.shiki`, `.mw-highlight`, `.codehilite`, `.sourceCode`), editors (`CodeMirror`, `Monaco`, `Ace`), GitHub/Diff/Notion/Slack/Sphinx code views, monospace preformatted blocks, code language badges, display math (`.katex-display`, `mjx-container[display='true']`, `.ltx_equation`), plain-text CLI/JSON/URLs/file paths/identifiers/code snippets, icon fonts, hidden/`sr-only` text, form inputs, `contenteditable`, `[translate="no"]`, `.notranslate` |
+| **Preserved verbatim inline** | `<code>`, `<kbd>`, `<samp>`, `<var>`, `<tt>`, inline monospace spans, inline math (`.katex`, `MathJax`, `<math>`, `.mwe-math-element`) — replaced with collision-safe placeholders before calling the LLM and restored inside the translation; blocks containing only code are skipped |
 
-- The key is sent only as `Authorization: Bearer <key>` to the API URL you configured.
-- The extension sends the page text it translates to that API. Choose a provider you trust with that content.
-- The extension has no content scripts that run automatically, and requests no access to all websites.
+### Frames & Google Docs
 
-## How it works
+- **Frames**: same-origin iframes are translated automatically. Chrome restricts `activeTab` from entering cross-origin or sandboxed iframes; if one holds ≥ 25% of the viewport, a toast offers a direct link to open it in a new tab and translate there.
+- **Google Docs**: clicking the icon on a Docs editor tab opens a resizable right-hand bilingual sidebar without navigating away. It fetches `/export?format=html` (same-origin with cookies) and falls back to `/mobilebasic` if Workspace policy blocks export. Includes HTML/CSS sanitization, `h1–h4` outline navigation, original/bilingual toggle, refresh (reusing cache for unchanged paragraphs), wide-view toggle, a new-tab `/mobilebasic` link, and `Alt+S` selection translation. Google Sheets and Slides are not supported.
 
-```
+## Privacy & Permissions
+
+| Permission | Scope & Purpose |
+|---|---|
+| `activeTab` + `scripting` | Injects scripts strictly on user action in the active tab only |
+| `storage` | Saves provider settings and API key locally in `chrome.storage.local` |
+| `contextMenus` | Registers the "翻译选中文字" context menu item |
+| Optional host permission | Requested solely for the origin of your configured API URL |
+
+- Your API key is sent only as `Authorization: Bearer <key>` to your configured endpoint.
+- Visible text slated for translation is sent to that endpoint; choose a provider you trust with the pages you translate.
+
+## Architecture
+
+```text
 extension/
-├── manifest.json   MV3 manifest
-├── background.js   service worker: injects scripts on demand; the only API fetch(); cache, concurrency limit, and per-tab badge state
-├── content.js      page translation engine: segments light & Shadow DOM, skips/protects code, translates lazily in batches
-├── gdocs.js        Google Docs in-page bilingual sidebar (same-origin HTML export with /mobilebasic fallback & HTML sanitizer)
-├── selection.js    selection bubble (Shadow DOM)
-├── options.html/js settings page
-└── icons/
+├── manifest.json   MV3 manifest (zero permanent host permissions)
+├── background.js   service worker: on-demand injection, single-flight LRU cache, concurrency cap (4), badge state
+├── content.js      DOM & Shadow DOM segmentation engine, code/math protection, zh<->en detection, lazy batching
+├── gdocs.js        Google Docs in-page bilingual sidebar (/export?format=html + /mobilebasic fallback & sanitizer)
+├── selection.js    isolated Shadow DOM selection bubble with clipboard fallback
+├── options.html/js minimal settings UI
+└── icons/          PNG toolbar icons
 ```
 
-- `background.js` injects `content.js` into every frame of the tab that the extension may access. For a Google Docs editor URL it injects `content.js` and `gdocs.js` into the top frame to open the in-page bilingual sidebar without leaving the editor.
-- `content.js` recursively segments light DOM and Shadow DOM into leaf blocks and mixed-content / `<br><br>` inline runs, protects inline code and math with placeholders, skips code blocks and non-prose code snippets, and queues units as an `IntersectionObserver` sees them approach the viewport. Batches hold up to 16 units / 3000 characters. A `MutationObserver` picks up added nodes and in-place SPA text updates. Translations are inserted with `textContent` (never parsed as HTML) into `<font class="mt-tr">` elements. Toggling switches a class/CSS custom property on `<html>` (which propagates through Shadow DOM).
-- `background.js` sends each batch as a JSON array in the user message and asks the model for a JSON array of the same length. If the reply does not follow that format, each string is retried on its own. At most 4 requests run at a time, and up to 3000 translations are cached in memory, keyed by API URL, model, target language and text.
-- The service worker accepts translation requests only from the extension's own scripts. Only the settings page can test a configuration that has not been saved yet; scripts running in web pages always use the saved one.
+- **Lazy batching**: an `IntersectionObserver` (`600px` preload margin) queues units up to 16 items / 3,000 chars per JSON-array request, falling back to single-item calls if a model breaks the JSON contract.
+- **Caching & deduplication**: up to 3,000 translations cached in LRU order (keyed by API URL, model, target language, and text) with single-flight deduplication for concurrent identical texts.
+- **Safe DOM insertion**: translations are written via `textContent` into `<font class="mt-tr">` (never parsed as HTML). Google Docs fetched HTML is sanitized with `DOMParser` before mounting inside Shadow DOM.
 
-## Development
+## Development & Testing
 
-There is no build step: edit the files under `extension/` and click **Reload** in `chrome://extensions`.
+No build step: edit files under `extension/` and click **Reload** in `chrome://extensions`.
 
-### Tests
+### Offline End-to-End Tests
 
-`test/run.sh` runs an offline end-to-end test in headless Chrome. It starts a mock OpenAI-compatible API (`test/mock_openai.py`), a static test site (`test/serve_site.py` serving `test/site/`) and an HTTPS stand-in for Google Docs (`test/mock_docs.py`; the test maps `docs.google.com` to it), then drives the browser through the Chrome DevTools Protocol. Its checks include page translation and toggling, lazy translation, selection translation, frames (same-origin, cross-origin and sandboxed), the Google Docs redirect, the fallback to per-string requests, error display, the settings page, provider-specific request fields, and that **no request leaves the machine**. The frame, Google Docs and canvas checks click the extension icon for real (`Extensions.triggerAction`), so they rely on `activeTab` alone, as in normal use.
+`test/run.sh` runs **56 offline end-to-end checks** in headless Chrome via CDP against a local mock OpenAI API (`test/mock_openai.py`), local static site (`test/serve_site.py`), and local HTTPS Google Docs stand-in (`test/mock_docs.py`), asserting that **zero requests leave localhost** and **zero code/inline-code/icon/`sr-only` strings leak to the LLM**.
 
-Requirements: Python 3, Node.js 22 or later (for the built-in `WebSocket`), OpenSSL (for a throwaway certificate) and **Chrome for Testing or Chromium**. Branded Google Chrome 137 and later ignores `--load-extension`, so it cannot be used here.
+Requirements: Python 3, Node.js 22+, OpenSSL, and **Chrome for Testing or Chromium** (branded Google Chrome 137+ disables `--load-extension`).
 
 ```bash
-# for example, with Chrome for Testing installed by Playwright:
-test/run.sh ~/.cache/ms-playwright/chromium-*/chrome-linux64/chrome
+test/run.sh /path/to/chrome-for-testing
+
+# Override default local ports (18080 / 18081 / 18443) if already occupied:
+MOCK_PORT=28080 SITE_PORT=28081 DOCS_PORT=28443 test/run.sh /path/to/chrome-for-testing
 ```
 
-Results and screenshots are written to `test/out/`. The script exits with 0 when all checks pass. Ports 18080, 18081 and 18443 on 127.0.0.1 must be free. The test launches Chrome with `--no-sandbox` so that it also works in containers. The tests use a mock API only; they do not test any real provider.
-
-### Packaging
+### Packaging & Icons
 
 ```bash
-scripts/package.sh   # -> dist/minimal-bilingual-translate-<version>.zip and .sha256
+scripts/package.sh                                         # -> dist/minimal-bilingual-translate-<version>.zip + .sha256
+python3 tools/make_icons.py extension/icons [font.ttc]     # re-render PNG icons (requires Pillow + Noto Sans CJK)
 ```
-
-### Icons
-
-`tools/make_icons.py` renders `extension/icons/*.png` with Pillow and Noto Sans CJK: `python3 tools/make_icons.py extension/icons [font.ttc]`.
 
 ## Limitations
 
-- The UI is Chinese only. Translation targets Simplified Chinese for foreign text and English for Chinese text.
-- Page translation does not reach frames from other origins or sandboxed frames (it offers to open them in a new tab).
-- Google Docs is translated in an in-page bilingual sidebar fed by `/export?format=html` (with `/mobilebasic` fallback); Google Sheets and Slides are not supported.
-- Translation quality and speed depend on the model you choose.
+- UI labels are in Chinese; translation directions are fixed to foreign → Simplified Chinese and Chinese → English.
+- Cross-origin and sandboxed iframes cannot be injected directly under `activeTab` (a toast links to open them in a new tab).
+- Google Sheets, Google Slides, PDF viewers, and pure-canvas web apps are not supported.
+- Translation quality and latency depend on the model you configure.
 
 ## License
 
-[MIT + No Capture License (MITNC-1.1)](LICENSE), SPDX identifier
-`LicenseRef-MITNC-1.1`. This is a source-available license with exclusions; see
-[the upstream license](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
-for its terms.
+[MIT + No Capture License (MITNC-1.1)](LICENSE), SPDX identifier `LicenseRef-MITNC-1.1`.
+This is a source-available license with exclusions; see [LICENSE](LICENSE) and the [upstream license](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE) for full terms.
